@@ -91,7 +91,14 @@ public static class FlickFetchTextHelper
                     if (File.Exists(full))
                     {
                         string content = File.ReadAllText(full, Encoding.UTF8).Trim();
+                        string? previousYleId = target.YleId;
                         FinnishFilenameParser.ExtractIdsFromText(content, target);
+
+                        // Jellyfin may have written a wrong match from an earlier version into its own .nfo
+                        if (name == "tvshow.nfo" && previousYleId == null && TitleMatcher.IsYleMenuId(target.YleId))
+                        {
+                            target.YleId = null;
+                        }
                     }
                 }
 

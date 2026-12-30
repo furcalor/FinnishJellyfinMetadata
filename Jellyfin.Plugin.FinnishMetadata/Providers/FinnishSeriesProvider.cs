@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Jellyfin.Plugin.FinnishMetadata.Client;
 using Jellyfin.Plugin.FinnishMetadata.Helpers;
 using MediaBrowser.Controller.Entities.TV;
+using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Providers;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Providers;
@@ -16,11 +17,17 @@ public class FinnishSeriesProvider : IRemoteMetadataProvider<Series, SeriesInfo>
 {
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly FinnishApiClient _apiClient;
+    private readonly FinnishContentFilter _contentFilter;
 
-    public FinnishSeriesProvider(IHttpClientFactory httpClientFactory, ILogger<FinnishSeriesProvider> logger)
+    public FinnishSeriesProvider(
+        IHttpClientFactory httpClientFactory,
+        IMediaEncoder mediaEncoder,
+        IProviderManager providerManager,
+        ILogger<FinnishSeriesProvider> logger)
     {
         _httpClientFactory = httpClientFactory;
         _apiClient = new FinnishApiClient(httpClientFactory, logger);
+        _contentFilter = new FinnishContentFilter(mediaEncoder, providerManager, logger);
     }
 
     public string Name => "Finnish Streaming (Areena, Ruutu, Katsomo)";
@@ -62,10 +69,11 @@ public class FinnishSeriesProvider : IRemoteMetadataProvider<Series, SeriesInfo>
 
         if (media == null && !string.IsNullOrWhiteSpace(info.Name))
         {
-            var searchMatches = await _apiClient.SearchSeriesAsync(info.Name, info.Year, cancellationToken).ConfigureAwait(false);
-            if (searchMatches.Count > 0)
+            media = await _apiClient.FindByTitleAsync(info.Name, info.Year, cancellationToken).ConfigureAwait(false);
+            if (media != null &&
+                !await _contentFilter.IsAllowedAsync<Series, SeriesInfo>(info.Name, info.Path, cancellationToken).ConfigureAwait(false))
             {
-                media = searchMatches[0];
+                media = null;
             }
         }
 
@@ -98,9 +106,14 @@ public class FinnishSeriesProvider : IRemoteMetadataProvider<Series, SeriesInfo>
 
     internal static string? ResolveExplicitCompositeId(Dictionary<string, string> providerIds, string? itemPath)
     {
+        // Saved menu IDs are wrong matches from earlier versions; skipping them lets a refresh match again.
         if (providerIds.TryGetValue(Plugin.YleProviderId, out var yleId) && !string.IsNullOrWhiteSpace(yleId))
         {
-            return $"areena:{FinnishApiClient.NormalizeIdOrUrl(yleId, "areena")}";
+            string normalizedYleId = FinnishApiClient.NormalizeIdOrUrl(yleId, "areena");
+            if (!TitleMatcher.IsYleMenuId(normalizedYleId))
+            {
+                return $"areena:{normalizedYleId}";
+            }
         }
 
         if (providerIds.TryGetValue(Plugin.RuutuProviderId, out var ruutuId) && !string.IsNullOrWhiteSpace(ruutuId))
@@ -113,7 +126,8 @@ public class FinnishSeriesProvider : IRemoteMetadataProvider<Series, SeriesInfo>
             return $"katsomo:{FinnishApiClient.NormalizeIdOrUrl(katsomoId, "katsomo")}";
         }
 
-        if (providerIds.TryGetValue(Plugin.ProviderId, out var compositeId) && !string.IsNullOrWhiteSpace(compositeId))
+        if (providerIds.TryGetValue(Plugin.ProviderId, out var compositeId) && !string.IsNullOrWhiteSpace(compositeId) &&
+            !TitleMatcher.IsYleMenuId(FinnishApiClient.NormalizeIdOrUrl(compositeId, "areena")))
         {
             return compositeId;
         }

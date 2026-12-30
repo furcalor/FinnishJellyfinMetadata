@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -19,6 +20,11 @@ public partial class FinnishApiClient
 {
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger _logger;
+
+    // Client key that areena.yle.fi sends to every visitor's browser. Yle can change it at any time;
+    // it is only used when YleAppId/YleAppKey are not set in the plugin settings or Yle rejects them.
+    private const string YleWebAppId = "areena-web-items";
+    private const string YleWebAppKey = "wlTs5D9OjIdeS9krPzRQR4I1PYVzoazN";
 
     [GeneratedRegex(@"<script[^>]+type=[""']application/ld\+json[""'][^>]*>(?<json>[\s\S]*?)</script>", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex JsonLdScriptRegex();
@@ -193,6 +199,19 @@ public partial class FinnishApiClient
         return results;
     }
 
+    /// <summary>
+    /// Search for automatic matching: only returns an item whose title is the requested one.
+    /// </summary>
+    public async Task<FinnishMediaItem?> FindByTitleAsync(string title, int? year, CancellationToken cancellationToken)
+    {
+        var candidates = await SearchSeriesAsync(title, year, cancellationToken).ConfigureAwait(false);
+        return candidates.FirstOrDefault(c =>
+            TitleMatcher.IsSameTitle(c.Title, title) ||
+            // The "title" was itself an Areena ID or a URL
+            (c.Source == "YleAreena" && title.Contains(c.RawPlatformId, StringComparison.OrdinalIgnoreCase)) ||
+            title.Contains("://", StringComparison.Ordinal));
+    }
+
     public async Task<FinnishMediaItem?> GetSeriesByIdAsync(string compositeOrRawId, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(compositeOrRawId))
@@ -262,14 +281,15 @@ public partial class FinnishApiClient
             }
         }
 
-        string searchQuery = !string.IsNullOrWhiteSpace(cleanEpTitle)
-            ? $"{cleanSeries} {cleanEpTitle}"
-            : (seasonNumber.HasValue && episodeNumber.HasValue
-                ? $"{cleanSeries} Kausi {seasonNumber} Jakso {episodeNumber}"
-                : cleanSeries);
+        // Without a title nothing in the search results can identify the episode
+        if (string.IsNullOrWhiteSpace(cleanEpTitle))
+        {
+            return null;
+        }
 
-        var candidates = await SearchSeriesAsync(searchQuery, airDate?.Year, cancellationToken).ConfigureAwait(false);
-        var best = candidates.FirstOrDefault();
+        var candidates = await SearchSeriesAsync($"{cleanSeries} {cleanEpTitle}", airDate?.Year, cancellationToken).ConfigureAwait(false);
+        var best = candidates.FirstOrDefault(c =>
+            TitleMatcher.ContainsTitle(c.Title, cleanSeries) && TitleMatcher.ContainsTitle(c.Title, cleanEpTitle));
         if (best == null)
         {
             return null;
@@ -280,7 +300,7 @@ public partial class FinnishApiClient
             CompositeId = best.CompositeId,
             RawPlatformId = best.RawPlatformId,
             Source = best.Source,
-            Title = !string.IsNullOrWhiteSpace(cleanEpTitle) ? cleanEpTitle : best.Title,
+            Title = cleanEpTitle,
             Overview = best.Overview,
             SeasonNumber = seasonNumber,
             EpisodeNumber = episodeNumber,
@@ -290,49 +310,70 @@ public partial class FinnishApiClient
     }
 
     // =========================================================================
-    // 1. YLE AREENA (Direct ID + haku.yle.fi + JSON-LD / OpenGraph)
+    // 1. YLE AREENA (Direct ID + Areena search API + JSON-LD / OpenGraph)
     // =========================================================================
     private async Task<List<FinnishMediaItem>> SearchYleAreenaAsync(string query, int? year, CancellationToken ct)
     {
         var list = new List<FinnishMediaItem>();
+        var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
+        bool hasOwnKey = !string.IsNullOrWhiteSpace(config.YleAppId) && !string.IsNullOrWhiteSpace(config.YleAppKey);
+
         using var client = CreateClient();
+        string BuildUrl(string appId, string appKey) =>
+            "https://areena.api.yle.fi/v1/ui/search?client=yle-areena-web&language=fi&v=10&episodes=true&packages=true" +
+            $"&service=tv&offset=0&limit=30&app_id={Uri.EscapeDataString(appId)}&app_key={Uri.EscapeDataString(appKey)}" +
+            $"&query={Uri.EscapeDataString(query)}";
 
-        // Try Yle's search service (haku.yle.fi) and Areena TV search without throwing on 404
-        string[] searchUrls =
+        using var ownKeyResponse = hasOwnKey
+            ? await client.GetAsync(BuildUrl(config.YleAppId.Trim(), config.YleAppKey.Trim()), ct).ConfigureAwait(false)
+            : null;
+        bool ownKeyRejected = ownKeyResponse?.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden;
+        if (ownKeyRejected)
         {
-            $"https://haku.yle.fi/?language=fi&UILanguage=fi&q={Uri.EscapeDataString(query)}",
-            $"https://areena.yle.fi/tv/ohjelmat/kaikki?q={Uri.EscapeDataString(query)}"
-        };
-
-        var foundIds = new List<string>();
-        foreach (var searchUrl in searchUrls)
-        {
-            using var response = await client.GetAsync(searchUrl, ct).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
-            {
-                continue;
-            }
-
-            string html = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            var matches = YleIdRegex().Matches(html)
-                .Select(m => m.Groups["id"].Value)
-                .Distinct();
-
-            foreach (var id in matches)
-            {
-                if (!foundIds.Contains(id, StringComparer.OrdinalIgnoreCase))
-                {
-                    foundIds.Add(id);
-                }
-            }
-
-            if (foundIds.Count >= 4)
-            {
-                break;
-            }
+            _logger.LogWarning("[FinnishMetadata] Yle rejected the API key from the plugin settings; using the Areena website's key instead");
         }
 
-        foreach (var yleId in foundIds.Take(4))
+        using var webKeyResponse = ownKeyResponse == null || ownKeyRejected
+            ? await client.GetAsync(BuildUrl(YleWebAppId, YleWebAppKey), ct).ConfigureAwait(false)
+            : null;
+        var response = webKeyResponse ?? ownKeyResponse!;
+        if (!response.IsSuccessStatusCode)
+        {
+            _logger.LogWarning(
+                "[FinnishMetadata] Yle Areena search returned {Status}. If this persists, the API key may have changed; set your own in the plugin settings",
+                (int)response.StatusCode);
+            return list;
+        }
+
+        string json = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(json);
+        if (!doc.RootElement.TryGetProperty("data", out var cards) || cards.ValueKind != JsonValueKind.Array)
+        {
+            return list;
+        }
+
+        // Episode cards carry the series name as title and the episode name as description, so rank
+        // the exact episode first, then the series or film itself, then everything else.
+        var ids = cards.EnumerateArray()
+            .Select(card =>
+            {
+                string title = GetString(card, "title");
+                string type = GetYleLabel(card, "itemtype");
+                bool isEpisode = type.EndsWith("/TVEpisode", StringComparison.Ordinal);
+                int rank = isEpisode && TitleMatcher.IsSameTitle($"{title} {GetString(card, "description")}", query) ? 0
+                    : !TitleMatcher.IsSameTitle(title, query) ? 3
+                    : isEpisode ? 2
+                    : 1;
+                return (Id: GetYleLabel(card, "itemId"), Type: type, Rank: rank);
+            })
+            .Where(c => c.Id.Length > 0 && !c.Type.EndsWith("/TVClip", StringComparison.Ordinal))
+            .OrderBy(c => c.Rank)
+            .Select(c => c.Id)
+            .Distinct()
+            .Take(4)
+            .ToList();
+
+        foreach (var yleId in ids)
         {
             var item = await FetchYleProgramPageAsync($"https://areena.yle.fi/{yleId}", yleId, ct).ConfigureAwait(false);
             if (item != null && !string.IsNullOrWhiteSpace(item.Title))
@@ -342,6 +383,29 @@ public partial class FinnishApiClient
         }
 
         return list;
+    }
+
+    private static string GetString(JsonElement element, string property)
+    {
+        return element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString() ?? string.Empty
+            : string.Empty;
+    }
+
+    private static string GetYleLabel(JsonElement card, string labelType)
+    {
+        if (card.TryGetProperty("labels", out var labels) && labels.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var label in labels.EnumerateArray())
+            {
+                if (GetString(label, "type") == labelType)
+                {
+                    return GetString(label, "raw");
+                }
+            }
+        }
+
+        return string.Empty;
     }
 
     public async Task<FinnishMediaItem?> FetchYleProgramPageAsync(string url, string yleId, CancellationToken ct)
@@ -447,25 +511,41 @@ public partial class FinnishApiClient
         var list = new List<FinnishMediaItem>();
         using var client = CreateClient();
 
-        string url = $"https://www.ruutu.fi/haku?q={Uri.EscapeDataString(query)}";
-        using var response = await client.GetAsync(url, ct).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode)
+        // Components of Ruutu's own search page: 3380 = series, 3381 = movies
+        foreach (int componentId in new[] { 3380, 3381 })
         {
-            return list;
-        }
-
-        string html = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        var idMatches = Regex.Matches(html, @"href=[""']/(?:series|ohjelmat|video)/(?<id>[a-z0-9\-]+)[""']", RegexOptions.IgnoreCase)
-            .Select(m => m.Groups["id"].Value)
-            .Distinct()
-            .Take(3);
-
-        foreach (var id in idMatches)
-        {
-            var item = await FetchRuutuSeriesAsync(id, ct).ConfigureAwait(false);
-            if (item != null)
+            string url = $"https://component-api.nm-services.nelonenmedia.fi/api/v3/component/{componentId}" +
+                $"?offset=0&limit=20&app=ruutu&client=web&role=Non_Logged_In_User&search_term={Uri.EscapeDataString(query)}";
+            using var response = await client.GetAsync(url, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
             {
-                list.Add(item);
+                continue;
+            }
+
+            string json = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
+            {
+                continue;
+            }
+
+            // Exact title matches first, so that the limit below cannot cut them off
+            var ids = items.EnumerateArray()
+                .Select(i => (
+                    Id: i.TryGetProperty("id", out var id) ? id.ToString() : string.Empty,
+                    Title: i.TryGetProperty("title", out var title) ? title.ToString() : string.Empty))
+                .Where(i => Regex.IsMatch(i.Id, @"^\d+$"))
+                .OrderByDescending(i => TitleMatcher.IsSameTitle(i.Title, query))
+                .Select(i => i.Id)
+                .Take(3);
+
+            foreach (var id in ids)
+            {
+                var item = await FetchRuutuSeriesAsync(id, ct).ConfigureAwait(false);
+                if (item != null)
+                {
+                    list.Add(item);
+                }
             }
         }
 

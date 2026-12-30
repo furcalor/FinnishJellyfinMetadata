@@ -36,6 +36,14 @@
 
                     <div class="checkboxContainer checkboxContainer-withDescription">
                         <label class="emby-checkbox-label">
+                            <input id="OnlyFinnishContent" name="OnlyFinnishContent" type="checkbox" is="emby-checkbox" />
+                            <span>Only Finnish content</span>
+                        </label>
+                        <div class="fieldDescription checkboxFieldDescription">Skip shows and movies that have no Finnish audio track, unless they are only found on Finnish services. Files without language tags are not skipped, and neither are items you identify yourself.</div>
+                    </div>
+
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
                             <input id="ReadFlickFetchTxtSidecar" name="ReadFlickFetchTxtSidecar" type="checkbox" is="emby-checkbox" />
                             <span>Read FlickFetch .txt sidecar files for episode descriptions</span>
                         </label>
@@ -49,7 +57,7 @@
                     </div>
 
                     <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="YleAppId">Yle API App ID (Optional - uses web scraper if blank)</label>
+                        <label class="inputLabel inputLabelUnfocused" for="YleAppId">Yle API App ID (Optional - uses Areena's web key if blank or rejected)</label>
                         <input id="YleAppId" name="YleAppId" type="text" is="emby-input" />
                     </div>
 
@@ -78,6 +86,7 @@
                         document.querySelector('#EnableYleAreena').checked = config.EnableYleAreena;
                         document.querySelector('#EnableRuutu').checked = config.EnableRuutu;
                         document.querySelector('#EnableKatsomo').checked = config.EnableKatsomo;
+                        document.querySelector('#OnlyFinnishContent').checked = config.OnlyFinnishContent;
                         document.querySelector('#ReadFlickFetchTxtSidecar').checked = config.ReadFlickFetchTxtSidecar;
                         document.querySelector('#PreferLocalTxtOverRemote').checked = config.PreferLocalTxtOverRemote;
                         document.querySelector('#YleAppId').value = config.YleAppId || '';
@@ -93,6 +102,7 @@
                         config.EnableYleAreena = document.querySelector('#EnableYleAreena').checked;
                         config.EnableRuutu = document.querySelector('#EnableRuutu').checked;
                         config.EnableKatsomo = document.querySelector('#EnableKatsomo').checked;
+                        config.OnlyFinnishContent = document.querySelector('#OnlyFinnishContent').checked;
                         config.ReadFlickFetchTxtSidecar = document.querySelector('#ReadFlickFetchTxtSidecar').checked;
                         config.PreferLocalTxtOverRemote = document.querySelector('#PreferLocalTxtOverRemote').checked;
                         config.YleAppId = document.querySelector('#YleAppId').value;

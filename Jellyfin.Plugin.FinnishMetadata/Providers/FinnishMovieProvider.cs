@@ -6,6 +6,7 @@ using Jellyfin.Plugin.FinnishMetadata.Client;
 using Jellyfin.Plugin.FinnishMetadata.Configuration;
 using Jellyfin.Plugin.FinnishMetadata.Helpers;
 using MediaBrowser.Controller.Entities.Movies;
+using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Providers;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Providers;
@@ -17,11 +18,17 @@ public class FinnishMovieProvider : IRemoteMetadataProvider<Movie, MovieInfo>
 {
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly FinnishApiClient _apiClient;
+    private readonly FinnishContentFilter _contentFilter;
 
-    public FinnishMovieProvider(IHttpClientFactory httpClientFactory, ILogger<FinnishMovieProvider> logger)
+    public FinnishMovieProvider(
+        IHttpClientFactory httpClientFactory,
+        IMediaEncoder mediaEncoder,
+        IProviderManager providerManager,
+        ILogger<FinnishMovieProvider> logger)
     {
         _httpClientFactory = httpClientFactory;
         _apiClient = new FinnishApiClient(httpClientFactory, logger);
+        _contentFilter = new FinnishContentFilter(mediaEncoder, providerManager, logger);
     }
 
     public string Name => "Finnish Streaming (Areena, Ruutu, Katsomo)";
@@ -87,10 +94,11 @@ public class FinnishMovieProvider : IRemoteMetadataProvider<Movie, MovieInfo>
         }
         else if (!string.IsNullOrWhiteSpace(info.Name))
         {
-            var matches = await _apiClient.SearchSeriesAsync(info.Name, info.Year, cancellationToken).ConfigureAwait(false);
-            if (matches.Count > 0)
+            media = await _apiClient.FindByTitleAsync(info.Name, info.Year, cancellationToken).ConfigureAwait(false);
+            if (media != null &&
+                !await _contentFilter.IsAllowedAsync<Movie, MovieInfo>(info.Name, info.Path, cancellationToken).ConfigureAwait(false))
             {
-                media = matches[0];
+                media = null;
             }
         }
 

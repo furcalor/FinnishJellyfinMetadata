@@ -9,6 +9,7 @@ using Jellyfin.Plugin.FinnishMetadata.Client;
 using Jellyfin.Plugin.FinnishMetadata.Configuration;
 using Jellyfin.Plugin.FinnishMetadata.Helpers;
 using MediaBrowser.Controller.Entities.TV;
+using MediaBrowser.Controller.MediaEncoding;
 using MediaBrowser.Controller.Providers;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Providers;
@@ -20,11 +21,17 @@ public class FinnishEpisodeProvider : IRemoteMetadataProvider<Episode, EpisodeIn
 {
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly FinnishApiClient _apiClient;
+    private readonly FinnishContentFilter _contentFilter;
 
-    public FinnishEpisodeProvider(IHttpClientFactory httpClientFactory, ILogger<FinnishEpisodeProvider> logger)
+    public FinnishEpisodeProvider(
+        IHttpClientFactory httpClientFactory,
+        IMediaEncoder mediaEncoder,
+        IProviderManager providerManager,
+        ILogger<FinnishEpisodeProvider> logger)
     {
         _httpClientFactory = httpClientFactory;
         _apiClient = new FinnishApiClient(httpClientFactory, logger);
+        _contentFilter = new FinnishContentFilter(mediaEncoder, providerManager, logger);
     }
 
     public string Name => "Finnish Streaming Episode Provider";
@@ -118,6 +125,13 @@ public class FinnishEpisodeProvider : IRemoteMetadataProvider<Episode, EpisodeIn
                     epTitleFromFilename ?? info.Name,
                     airDateFromFilename,
                     cancellationToken).ConfigureAwait(false);
+
+                // A series ID means the series was already accepted or chosen by the user
+                if (remoteEp != null && seriesCompositeId == null &&
+                    !await _contentFilter.IsAllowedAsync<Series, SeriesInfo>(seriesName, info.Path, cancellationToken).ConfigureAwait(false))
+                {
+                    remoteEp = null;
+                }
             }
         }
 
