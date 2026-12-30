@@ -26,6 +26,16 @@ public partial class FinnishApiClient
     private const string YleWebAppId = "areena-web-items";
     private const string YleWebAppKey = "wlTs5D9OjIdeS9krPzRQR4I1PYVzoazN";
 
+    private static readonly SemaphoreSlim KatsomoProgramsLock = new(1, 1);
+    private static IReadOnlyList<(string Id, string Slug)> _katsomoPrograms = Array.Empty<(string Id, string Slug)>();
+    private static DateTime _katsomoProgramsExpire = DateTime.MinValue;
+
+    // Programs that have a page on Areena but are missing from its search
+    private static readonly (string Title, string YleId)[] UnlistedYlePrograms =
+    {
+        ("Muistojeni Karjala", "1-78389903")
+    };
+
     [GeneratedRegex(@"<script[^>]+type=[""']application/ld\+json[""'][^>]*>(?<json>[\s\S]*?)</script>", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex JsonLdScriptRegex();
 
@@ -68,7 +78,7 @@ public partial class FinnishApiClient
         }
         else if (platformPrefix == "katsomo")
         {
-            var m = Regex.Match(trimmed, @"(?:katsomo\.fi/(?:sarja|ohjelma)/|mtvuutiset\.fi/katsomo/ohjelma/|^)(?<id>[a-z0-9\-]+)$", RegexOptions.IgnoreCase);
+            var m = Regex.Match(trimmed, @"(?:mtv\.fi/ohjelmat?/|^)(?<id>[a-z0-9\-]+)(?:[/?#].*)?$", RegexOptions.IgnoreCase);
             if (m.Success)
             {
                 return m.Groups["id"].Value;
@@ -196,7 +206,7 @@ public partial class FinnishApiClient
             }
         }
 
-        return results;
+        return results.OrderByDescending(r => TitleMatcher.IsSameTitle(r.Title, cleanQuery)).ToList();
     }
 
     /// <summary>
@@ -237,7 +247,7 @@ public partial class FinnishApiClient
         }
 
         if (trimmed.StartsWith("katsomo:", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.Contains("katsomo.fi", StringComparison.OrdinalIgnoreCase))
+            trimmed.Contains("mtv.fi/", StringComparison.OrdinalIgnoreCase))
         {
             string katsomoSlug = NormalizeIdOrUrl(trimmed.StartsWith("katsomo:", StringComparison.OrdinalIgnoreCase) ? trimmed.Substring("katsomo:".Length) : trimmed, "katsomo");
             return await FetchKatsomoPageAsync(katsomoSlug, cancellationToken).ConfigureAwait(false);
@@ -369,6 +379,7 @@ public partial class FinnishApiClient
             .Where(c => c.Id.Length > 0 && !c.Type.EndsWith("/TVClip", StringComparison.Ordinal))
             .OrderBy(c => c.Rank)
             .Select(c => c.Id)
+            .Concat(UnlistedYlePrograms.Where(p => TitleMatcher.IsSameTitle(p.Title, query)).Select(p => p.YleId))
             .Distinct()
             .Take(4)
             .ToList();
@@ -638,91 +649,109 @@ public partial class FinnishApiClient
     }
 
     // =========================================================================
-    // 3. MTV KATSOMO (Supports www.katsomo.fi/sarja/{id} & mtvuutiset.fi/katsomo/ohjelma/{id})
+    // 3. MTV KATSOMO (www.mtv.fi/ohjelma/{id}/{slug}; found through the site's programme sitemap)
     // =========================================================================
     private async Task<List<FinnishMediaItem>> SearchKatsomoAsync(string query, CancellationToken ct)
     {
         var list = new List<FinnishMediaItem>();
-        using var client = CreateClient();
+        var programs = await GetKatsomoProgramsAsync(ct).ConfigureAwait(false);
+        var ids = programs
+            .Where(p => TitleMatcher.IsSlugOf(p.Slug, query) || TitleMatcher.ContainsTitle(p.Slug, query))
+            .OrderByDescending(p => TitleMatcher.IsSlugOf(p.Slug, query))
+            .Select(p => p.Id)
+            .Take(3);
 
-        string[] searchUrls =
+        foreach (var id in ids)
         {
-            $"https://www.katsomo.fi/haku?q={Uri.EscapeDataString(query)}",
-            $"https://www.mtvuutiset.fi/katsomo/haku?q={Uri.EscapeDataString(query)}"
-        };
-
-        foreach (var url in searchUrls)
-        {
-            using var response = await client.GetAsync(url, ct).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
+            var item = await FetchKatsomoPageAsync(id, ct).ConfigureAwait(false);
+            if (item != null)
             {
-                continue;
-            }
-
-            string html = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            var matches = Regex.Matches(html, @"href=[""'](?:https://www\.katsomo\.fi)?/(?:sarja|ohjelma|katsomo/ohjelma)/(?<slug>[^""'/?#]+)[""']", RegexOptions.IgnoreCase)
-                .Select(m => m.Groups["slug"].Value)
-                .Distinct()
-                .Take(3);
-
-            foreach (var slug in matches)
-            {
-                var item = await FetchKatsomoPageAsync(slug, ct).ConfigureAwait(false);
-                if (item != null)
-                {
-                    list.Add(item);
-                }
-            }
-
-            if (list.Count > 0)
-            {
-                break;
+                list.Add(item);
             }
         }
 
         return list;
     }
 
+    private async Task<IReadOnlyList<(string Id, string Slug)>> GetKatsomoProgramsAsync(CancellationToken ct)
+    {
+        await KatsomoProgramsLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (DateTime.UtcNow < _katsomoProgramsExpire)
+            {
+                return _katsomoPrograms;
+            }
+
+            using var client = CreateClient();
+            using var response = await client.GetAsync("https://www.mtv.fi/sitemaps/sitemap-programs.xml", ct).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            string xml = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+
+            // /ohjelma/{id}/{slug}, or /ohjelmat/{slug} where the slug is also the ID
+            _katsomoPrograms = Regex.Matches(xml, @"<loc>https://www\.mtv\.fi/(?:ohjelma/(?<id>[0-9a-f]+)|ohjelmat)/(?<slug>[^/<]+)</loc>")
+                .Select(m => (m.Groups["id"].Success ? m.Groups["id"].Value : m.Groups["slug"].Value, m.Groups["slug"].Value))
+                .ToList();
+            _katsomoProgramsExpire = DateTime.UtcNow.AddHours(12);
+            return _katsomoPrograms;
+        }
+        finally
+        {
+            KatsomoProgramsLock.Release();
+        }
+    }
+
     public async Task<FinnishMediaItem?> FetchKatsomoPageAsync(string slugOrId, CancellationToken ct)
     {
         using var client = CreateClient();
-        string[] candidateUrls =
+        string url = Regex.IsMatch(slugOrId, "^[0-9a-f]{20}$")
+            ? $"https://www.mtv.fi/ohjelma/{slugOrId}"
+            : $"https://www.mtv.fi/ohjelmat/{slugOrId}";
+        using var response = await client.GetAsync(url, ct).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
         {
-            $"https://www.katsomo.fi/sarja/{slugOrId}",
-            $"https://www.katsomo.fi/ohjelma/{slugOrId}",
-            $"https://www.mtvuutiset.fi/katsomo/ohjelma/{slugOrId}"
-        };
+            return null;
+        }
 
-        foreach (var url in candidateUrls)
+        string html = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        string? title = ExtractMetaContent(html, "og:title");
+        string? desc = ExtractMetaContent(html, "og:description");
+
+        // og:description is usually an advert for the service; the real description is in JSON-LD
+        foreach (Match match in JsonLdScriptRegex().Matches(html))
         {
-            using var response = await client.GetAsync(url, ct).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
+            try
             {
-                continue;
-            }
-
-            string html = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            string? title = ExtractMetaContent(html, "og:title");
-            string? desc = ExtractMetaContent(html, "og:description");
-            string? image = ExtractMetaContent(html, "og:image");
-
-            if (!string.IsNullOrWhiteSpace(title))
-            {
-                title = Regex.Replace(title, @"\s*[-|–]\s*MTV Katsomo.*$", string.Empty, RegexOptions.IgnoreCase).Trim();
-                return new FinnishMediaItem
+                using var doc = JsonDocument.Parse(match.Groups["json"].Value);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    GetString(doc.RootElement, "@type") is "TVSeries" or "Movie")
                 {
-                    CompositeId = $"katsomo:{slugOrId}",
-                    RawPlatformId = slugOrId,
-                    Source = "Katsomo",
-                    Title = title,
-                    Overview = desc ?? string.Empty,
-                    ImageUrl = image,
-                    PageUrl = url
-                };
+                    title = GetString(doc.RootElement, "name");
+                    desc = GetString(doc.RootElement, "description");
+                    break;
+                }
+            }
+            catch (JsonException)
+            {
+                // Ignore malformed JSON-LD blocks
             }
         }
 
-        return null;
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            return null;
+        }
+
+        return new FinnishMediaItem
+        {
+            CompositeId = $"katsomo:{slugOrId}",
+            RawPlatformId = slugOrId,
+            Source = "Katsomo",
+            Title = Regex.Replace(title, @"^Katso\s+(.+?)\s*\|\s*MTV Katsomossa$", "$1", RegexOptions.IgnoreCase).Trim(),
+            Overview = desc ?? string.Empty,
+            ImageUrl = ExtractMetaContent(html, "og:image"),
+            PageUrl = url
+        };
     }
 
     private static string? ExtractMetaContent(string html, string propertyName)

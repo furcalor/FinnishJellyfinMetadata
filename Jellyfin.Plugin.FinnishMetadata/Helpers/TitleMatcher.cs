@@ -41,6 +41,15 @@ public static class TitleMatcher
         return needle.Length > 0 && $" {Normalize(title)} ".Contains($" {needle} ", StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// True if a URL slug such as "poliisit-uk-ajojahti" was made from the title. Ignores where the words are split.
+    /// </summary>
+    public static bool IsSlugOf(string slug, string? title)
+    {
+        string compactTitle = Normalize(title).Replace(" ", string.Empty, StringComparison.Ordinal);
+        return compactTitle.Length > 0 && Normalize(slug).Replace(" ", string.Empty, StringComparison.Ordinal) == compactTitle;
+    }
+
     private static string Normalize(string? title)
     {
         if (string.IsNullOrWhiteSpace(title))

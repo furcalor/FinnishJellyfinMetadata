@@ -53,7 +53,7 @@ public class KatsomoExternalId : IExternalId
 
     public ExternalIdMediaType? Type => null;
 
-    public string? UrlFormatString => "https://www.katsomo.fi/sarja/{0}";
+    public string? UrlFormatString => "https://www.mtv.fi/ohjelma/{0}";
 
     public bool Supports(IHasProviderIds item) => item is Series or Episode or Movie;
 }

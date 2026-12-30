@@ -1,6 +1,6 @@
 # Jellyfin.Plugin.FinnishMetadata
 
-Native Jellyfin C# metadata plugin for **Yle Areena** (`areena.yle.fi`), **Ruutu** (`ruutu.fi`), and **MTV Katsomo** (`katsomo.fi`), with built-in support for **FlickFetch** `.txt` sidecar descriptions and Finnish episode naming conventions.
+Native Jellyfin C# metadata plugin for **Yle Areena** (`areena.yle.fi`), **Ruutu** (`ruutu.fi`), and **MTV Katsomo** (`mtv.fi`), with built-in support for **FlickFetch** `.txt` sidecar descriptions and Finnish episode naming conventions.
 
 ## Supported Filename Formats
 
@@ -17,7 +17,7 @@ Native Jellyfin C# metadata plugin for **Yle Areena** (`areena.yle.fi`), **Ruutu
 
 ## Only Finnish Content
 
-With **Only Finnish content** enabled in the plugin settings (the default), automatic matches are skipped for shows and movies that have no Finnish audio track, unless TMDB does not know the title. Files without audio language tags are not skipped. IDs in folder names (`[1-78389903]`, `[ruutu-4839488]`) and items you identify yourself always apply.
+With **Only Finnish content** enabled in the plugin settings (the default), automatic matches are skipped for shows and movies that have no Finnish audio track, unless TMDB does not know the title. Files without audio language tags are not skipped. IDs in folder names (`[1-78389903]`, `[ruutu-4839488]`, `[katsomo-a4589b05fe34c07b81bb]`) and items you identify yourself always apply.
 
 ## Yle API Key
 

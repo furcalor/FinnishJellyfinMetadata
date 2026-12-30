@@ -46,8 +46,8 @@ public static partial class FinnishFilenameParser
     [GeneratedRegex(@"(?:ruutu\.fi/(?:series|video|ohjelmat)/|ruutu[-_:\s])(?<ruutuid>[a-z0-9\-]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex RuutuIdTokenRegex();
 
-    // Matches "katsomo.fi/sarja/versus-33006241", "[katsomo-33006241]", "katsomo:33006241"
-    [GeneratedRegex(@"(?:katsomo\.fi/(?:sarja|ohjelma)/|mtvuutiset\.fi/katsomo/ohjelma/|katsomo[-_:\s])(?<katsomoid>[a-z0-9\-]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    // Matches "mtv.fi/ohjelma/a4589b05fe34c07b81bb/putous", "[katsomo-a4589b05fe34c07b81bb]", "katsomo:a4589b05fe34c07b81bb"
+    [GeneratedRegex(@"(?:mtv\.fi/ohjelmat?/|katsomo[-_:\s])(?<katsomoid>[a-z0-9\-]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex KatsomoIdTokenRegex();
 
     public static void ExtractIdsFromText(string? input, ParsedFinnishFilename target)
